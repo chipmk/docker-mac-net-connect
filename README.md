@@ -197,7 +197,7 @@ This tool was designed to assist with development on macOS. Since Docker-for-Mac
 
 ### What happens if Docker Desktop restarts?
 
-The server detects when the Docker daemon stops and automatically reconfigures the tunnel when it starts back up.
+The server continuously retries connecting to the Docker daemon, re-resolving the Docker host/context (e.g. `~/.docker/config.json` and CLI contexts such as Colima's) on every attempt. This means it automatically reconfigures the tunnel not just when the daemon restarts, but also in cases like the Mac booting before you log in, or the daemon becoming reachable on a different socket.
 
 ### Do you add/remove routes when Docker networks change?
 

@@ -185,50 +185,26 @@ func main() {
 
 	logger.Verbosef("Interface %s created\n", interfaceName)
 
-	// When running as root (e.g. via launchd), the docker config lives under
-	// the console user's home directory. Set DOCKER_CONFIG so the context
-	// resolver can find it.
-	if os.Getenv("DOCKER_CONFIG") == "" {
-		consoleUser, err := getConsoleUser()
-		if err != nil {
-			logger.Verbosef("Failed to get console user: %v\n", err)
-		} else {
-			u, err := user.Lookup(consoleUser)
-			if err != nil {
-				logger.Verbosef("Failed to lookup user %s: %v\n", consoleUser, err)
-			} else {
-				dockerConfig := filepath.Join(u.HomeDir, ".docker")
-				if err := os.Setenv("DOCKER_CONFIG", dockerConfig); err != nil {
-					logger.Verbosef("Failed to set DOCKER_CONFIG: %v\n", err)
-				} else {
-					logger.Verbosef("Set DOCKER_CONFIG to %s (console user: %s)\n", dockerConfig, consoleUser)
-				}
-			}
-		}
-	}
-
-	var hostOpt client.Opt
-	dockerHost, err := dcontext.CurrentDockerHost()
-	if err != nil {
-		logger.Verbosef("Failed to resolve Docker host from context: %v, falling back to env/default\n", err)
-		hostOpt = client.FromEnv
-	} else {
-		logger.Verbosef("Using Docker host: %s\n", dockerHost)
-		hostOpt = client.WithHost(dockerHost)
-	}
-
-	cli, err := client.NewClientWithOpts(hostOpt, client.WithAPIVersionNegotiation())
-	if err != nil {
-		logger.Errorf("Failed to create Docker client: %v", err)
-		os.Exit(ExitSetupFailed)
-	}
-
 	logger.Verbosef("Wireguard server listening\n")
 
 	ctx := context.Background()
 
 	go func() {
+		var cli *client.Client
+
 		for {
+			if cli != nil {
+				_ = cli.Close()
+			}
+
+			var err error
+			cli, err = newDockerClient(logger)
+			if err != nil {
+				logger.Errorf("Failed to create Docker client: %v", err)
+				time.Sleep(5 * time.Second)
+				continue
+			}
+
 			logger.Verbosef("Setting up Wireguard on Docker Desktop VM\n")
 
 			err = setupVm(ctx, cli, port, hostPeerIp, vmPeerIp, hostPrivateKey, vmPrivateKey)
@@ -386,6 +362,47 @@ func setupVm(
 	fmt.Println("Setup container complete")
 
 	return nil
+}
+
+// newDockerClient resolves the Docker host and creates a Docker client.
+// It is called on every iteration of the retry loop so that resolution
+// self-heals once the console user (and therefore ~/.docker) becomes
+// available, and/or the Docker context becomes resolvable (e.g. Colima
+// finishing its boot).
+func newDockerClient(logger *device.Logger) (*client.Client, error) {
+	// When running as root (e.g. via launchd), the docker config lives under
+	// the console user's home directory. Set DOCKER_CONFIG so the context
+	// resolver can find it.
+	if os.Getenv("DOCKER_CONFIG") == "" {
+		consoleUser, err := getConsoleUser()
+		if err != nil {
+			logger.Verbosef("Failed to get console user: %v\n", err)
+		} else {
+			u, err := user.Lookup(consoleUser)
+			if err != nil {
+				logger.Verbosef("Failed to lookup user %s: %v\n", consoleUser, err)
+			} else {
+				dockerConfig := filepath.Join(u.HomeDir, ".docker")
+				if err := os.Setenv("DOCKER_CONFIG", dockerConfig); err != nil {
+					logger.Verbosef("Failed to set DOCKER_CONFIG: %v\n", err)
+				} else {
+					logger.Verbosef("Set DOCKER_CONFIG to %s (console user: %s)\n", dockerConfig, consoleUser)
+				}
+			}
+		}
+	}
+
+	var hostOpt client.Opt
+	dockerHost, err := dcontext.CurrentDockerHost()
+	if err != nil {
+		logger.Verbosef("Failed to resolve Docker host from context: %v, falling back to env/default\n", err)
+		hostOpt = client.FromEnv
+	} else {
+		logger.Verbosef("Using Docker host: %s\n", dockerHost)
+		hostOpt = client.WithHost(dockerHost)
+	}
+
+	return client.NewClientWithOpts(hostOpt, client.WithAPIVersionNegotiation())
 }
 
 // getConsoleUser returns the username of the currently logged-in GUI user

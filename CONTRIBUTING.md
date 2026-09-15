@@ -59,7 +59,8 @@ Before releasing, verify:
 3. `./scripts/e2e-test.sh` passes
 4. Test as root (simulates launchd): `sudo -i $(pwd)/docker-mac-net-connect`
 5. Stop and restart Docker Desktop - verify the server reconnects automatically
-6. For Homebrew releases: `brew upgrade chipmk/tap/docker-mac-net-connect` and `sudo brew services restart chipmk/tap/docker-mac-net-connect`
+6. Colima: start the binary as root before Colima/login (simulating boot), then start Colima afterward - verify it picks up the socket within ~5s without a manual restart
+7. For Homebrew releases: `brew upgrade chipmk/tap/docker-mac-net-connect` and `sudo brew services restart chipmk/tap/docker-mac-net-connect`
 
 ## Releases
 
