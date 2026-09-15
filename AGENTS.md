@@ -12,7 +12,7 @@ Two Go binaries, one on each side of the tunnel:
    - Creates a `utun` interface with a WireGuard server
    - Generates ephemeral WireGuard key pairs per run
    - Watches Docker events to add/remove routes for container subnets
-   - Reconnects automatically if Docker Desktop restarts
+   - Reconnects automatically if the Docker daemon restarts or its socket/context changes - host and client are re-resolved on every retry
 
 2. **Setup container** (`client/main.go`) - ephemeral container inside Docker Desktop VM
    - Runs with `NET_ADMIN` + host networking
