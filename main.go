@@ -15,14 +15,11 @@ import (
 	"syscall"
 	"time"
 
-	"github.com/docker/docker/api/types/container"
-	"github.com/docker/docker/api/types/events"
-	"github.com/docker/docker/api/types/filters"
-	"github.com/docker/docker/api/types/image"
-	"github.com/docker/docker/api/types/network"
-	"github.com/docker/docker/client"
-	"github.com/docker/docker/pkg/stdcopy"
 	dcontext "github.com/docker/go-sdk/context"
+	"github.com/moby/moby/api/pkg/stdcopy"
+	"github.com/moby/moby/api/types/container"
+	"github.com/moby/moby/api/types/events"
+	"github.com/moby/moby/client"
 	"golang.zx2c4.com/wireguard/conn"
 	"golang.zx2c4.com/wireguard/device"
 	"golang.zx2c4.com/wireguard/ipc"
@@ -217,7 +214,7 @@ func main() {
 		hostOpt = client.WithHost(dockerHost)
 	}
 
-	cli, err := client.NewClientWithOpts(hostOpt, client.WithAPIVersionNegotiation())
+	cli, err := client.New(hostOpt)
 	if err != nil {
 		logger.Errorf("Failed to create Docker client: %v", err)
 		os.Exit(ExitSetupFailed)
@@ -238,50 +235,48 @@ func main() {
 				continue
 			}
 
-			networks, err := cli.NetworkList(ctx, network.ListOptions{})
+			networks, err := cli.NetworkList(ctx, client.NetworkListOptions{})
 			if err != nil {
 				logger.Errorf("Failed to list Docker networks: %v", err)
 				time.Sleep(5 * time.Second)
 				continue
 			}
 
-			for _, network := range networks {
-				networkManager.ProcessDockerNetworkCreate(network, interfaceName)
+			for _, network := range networks.Items {
+				networkManager.ProcessDockerNetworkCreate(network.Network, interfaceName)
 			}
 
 			logger.Verbosef("Watching Docker events\n")
 
-			msgs, errsChan := cli.Events(ctx, events.ListOptions{
-				Filters: filters.NewArgs(
-					filters.Arg("type", "network"),
-					filters.Arg("event", "create"),
-					filters.Arg("event", "destroy"),
-				),
+			stream := cli.Events(ctx, client.EventsListOptions{
+				Filters: make(client.Filters).
+					Add("type", string(events.NetworkEventType)).
+					Add("event", string(events.ActionCreate), string(events.ActionDestroy)),
 			})
 
 			for loop := true; loop; {
 				select {
-				case err := <-errsChan:
+				case err := <-stream.Err:
 					logger.Errorf("Error: %v\n", err)
 					loop = false
-				case msg := <-msgs:
+				case msg := <-stream.Messages:
 					// Add routes when new Docker networks are created
-					if msg.Type == "network" && msg.Action == "create" {
-						loopNetwork, err := cli.NetworkInspect(ctx, msg.Actor.ID, network.InspectOptions{})
+					if msg.Type == events.NetworkEventType && msg.Action == events.ActionCreate {
+						inspection, err := cli.NetworkInspect(ctx, msg.Actor.ID, client.NetworkInspectOptions{})
 						if err != nil {
 							logger.Errorf("Failed to inspect new Docker network: %v", err)
 							continue
 						}
 
-						networkManager.ProcessDockerNetworkCreate(loopNetwork, interfaceName)
+						networkManager.ProcessDockerNetworkCreate(inspection.Network.Network, interfaceName)
 						continue
 					}
 
 					// Delete routes when Docker networks are destroyed
-					if msg.Type == "network" && msg.Action == "destroy" {
+					if msg.Type == events.NetworkEventType && msg.Action == events.ActionDestroy {
 						loopNetwork, exists := networkManager.DockerNetworks[msg.Actor.ID]
 						if !exists {
-							logger.Errorf("Unknown Docker network with ID %s. No routes will be removed.")
+							logger.Errorf("Unknown Docker network with ID %s. No routes will be removed.", msg.Actor.ID)
 							continue
 						}
 
@@ -329,40 +324,45 @@ func setupVm(
 	if err != nil {
 		fmt.Printf("Image doesn't exist locally. Pulling...\n")
 
-		pullStream, err := dockerCli.ImagePull(ctx, imageName, image.PullOptions{})
+		pullStream, err := dockerCli.ImagePull(ctx, imageName, client.ImagePullOptions{})
 		if err != nil {
 			return fmt.Errorf("failed to pull setup image: %w", err)
 		}
 
 		_, _ = io.Copy(os.Stdout, pullStream)
+		_ = pullStream.Close()
 	}
 
-	resp, err := dockerCli.ContainerCreate(ctx, &container.Config{
-		Image: imageName,
-		Env: []string{
-			"SERVER_PORT=" + strconv.Itoa(serverPort),
-			"HOST_PEER_IP=" + hostPeerIp,
-			"VM_PEER_IP=" + vmPeerIp,
-			"HOST_PUBLIC_KEY=" + hostPrivateKey.PublicKey().String(),
-			"VM_PRIVATE_KEY=" + vmPrivateKey.String(),
+	resp, err := dockerCli.ContainerCreate(ctx, client.ContainerCreateOptions{
+		Name: "wireguard-setup",
+		Config: &container.Config{
+			Image: imageName,
+			Env: []string{
+				"SERVER_PORT=" + strconv.Itoa(serverPort),
+				"HOST_PEER_IP=" + hostPeerIp,
+				"VM_PEER_IP=" + vmPeerIp,
+				"HOST_PUBLIC_KEY=" + hostPrivateKey.PublicKey().String(),
+				"VM_PRIVATE_KEY=" + vmPrivateKey.String(),
+			},
 		},
-	}, &container.HostConfig{
-		AutoRemove:  true,
-		NetworkMode: "host",
-		CapAdd:      []string{"NET_ADMIN"},
-	}, nil, nil, "wireguard-setup")
+		HostConfig: &container.HostConfig{
+			AutoRemove:  true,
+			NetworkMode: "host",
+			CapAdd:      []string{"NET_ADMIN"},
+		},
+	})
 	if err != nil {
 		return fmt.Errorf("failed to create container: %w", err)
 	}
 
 	// Run container to completion
-	err = dockerCli.ContainerStart(ctx, resp.ID, container.StartOptions{})
+	_, err = dockerCli.ContainerStart(ctx, resp.ID, client.ContainerStartOptions{})
 	if err != nil {
 		return fmt.Errorf("failed to start container: %w", err)
 	}
 
 	if err := func() error {
-		reader, err := dockerCli.ContainerLogs(ctx, resp.ID, container.LogsOptions{
+		reader, err := dockerCli.ContainerLogs(ctx, resp.ID, client.ContainerLogsOptions{
 			ShowStdout: true,
 			ShowStderr: true,
 			Follow:     true,

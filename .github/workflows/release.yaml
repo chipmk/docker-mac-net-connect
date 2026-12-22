@@ -15,6 +15,12 @@ jobs:
     steps:
       - uses: actions/checkout@v6
 
+      - name: Read pinned Go version
+        id: go
+        run: |
+          go_version=$(make -s go-version)
+          printf 'version=%s\n' "$go_version" >> "$GITHUB_OUTPUT"
+
       - name: Login to GHCR
         uses: docker/login-action@v3
         with:
@@ -30,6 +36,7 @@ jobs:
         with:
           context: ./client
           platforms: linux/amd64,linux/arm64
+          build-args: GO_VERSION=${{ steps.go.outputs.version }}
           push: true
           tags: |
             ghcr.io/chipmk/docker-mac-net-connect/setup:${{ github.ref_name }}
@@ -45,7 +52,7 @@ jobs:
 
       - uses: actions/setup-go@v7
         with:
-          go-version-file: go.mod
+          go-version-file: .tool-versions
 
       - name: Run GoReleaser
         uses: goreleaser/goreleaser-action@v7
