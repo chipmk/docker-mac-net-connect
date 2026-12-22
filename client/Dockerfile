@@ -1,4 +1,5 @@
-FROM golang:1.26 AS build
+ARG GO_VERSION=1.26
+FROM golang:${GO_VERSION} AS build
 
 WORKDIR /build
 
